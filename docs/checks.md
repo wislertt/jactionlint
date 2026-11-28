@@ -6821,7 +6821,7 @@ jobs:
       token: ${{ secrets.DEPLOY_TOKEN }}
 ```
 
-**What is not reported.** `GITHUB_TOKEN`, because its permissions are set by the workflow. Workflows that run through `workflow_call` are skipped: their secrets come from the caller, where the rule reports a secret passed with `secrets:`. Secrets that are fine outside of an environment can be listed in the `allow` option (names are case-insensitive):
+**What is not reported.** `GITHUB_TOKEN`, because its permissions are set by the workflow. Workflows that run through `workflow_call` are skipped: their secrets come from the caller, where the rule reports a secret passed with `secrets:` (but not with `secrets: inherit`). Secrets that are fine outside of an environment can be listed in the `allow` option (names are case-insensitive):
 
 ```yaml
 rules:
