@@ -31,11 +31,8 @@ func (rule *RuleSecretsOutsideEnv) calleeReadsInEnvOnly(call *WorkflowCall, name
 	if rule.cache == nil || call.Uses == nil {
 		return false
 	}
-	m, err := rule.cache.FindMetadata(call.Uses.Value)
-	if err != nil || m == nil || m.SecretsOutsideEnv == nil {
-		return false // The workflow-call rule reports a workflow which cannot be read
-	}
-	return !m.SecretsOutsideEnv[strings.ToLower(name)]
+	u := rule.cache.secretUse(call.Uses.Value)
+	return u != nil && !u.readsOutsideEnv(name)
 }
 
 // VisitWorkflowPre is callback when visiting Workflow node before visiting its children.
@@ -69,22 +66,28 @@ func (rule *RuleSecretsOutsideEnv) VisitWorkflowPre(n *Workflow) error {
 			// sets "environment:": such a job reads the secret of its environment, which takes precedence over the passed one.
 			// Only the values under "secrets:" are passed on: another field of the job (if:, with:, name:, strategy:) that
 			// reads a secret is not described as passed, and "secrets: inherit" has no value to read.
-			passed := false
-			for key, sec := range j.WorkflowCall.Secrets {
-				if sec != nil && sec.Value == site.Str && !rule.calleeReadsInEnvOnly(j.WorkflowCall, key) {
-					passed = true
+			key := ""
+			for k, sec := range j.WorkflowCall.Secrets {
+				if sec != nil && sec.Value == site.Str {
+					key = k
 				}
 			}
-			if !passed {
+			if key == "" {
 				return
 			}
 			VisitExprNode(o.Root, func(node, _ ExprNode, entering bool) {
 				if !entering {
 					return
 				}
-				if name, ok := secretNameOf(node); ok && !isAllowed(name) {
-					rule.ReportIDf("secrets-outside-env", o.PosOf(node), "secret %q is passed to a reusable workflow by a job which cannot have an \"environment:\", so it is a repository or organization secret exposed to every job that asks for it. pass a token that the called workflow mints, let a job of the called workflow use an environment of its own, or inline the workflow in a job with an environment", strings.ToUpper(name))
+				name, ok := secretNameOf(node)
+				if !ok || isAllowed(name) {
+					return
 				}
+				// GitHub documents the environment secret winning only for a secret passed under its own name
+				if strings.EqualFold(key, name) && rule.calleeReadsInEnvOnly(j.WorkflowCall, key) {
+					return
+				}
+				rule.ReportIDf("secrets-outside-env", o.PosOf(node), "secret %q is passed to a reusable workflow by a job which cannot have an \"environment:\", so it is a repository or organization secret exposed to every job that asks for it. pass a token that the called workflow mints, let a job of the called workflow use an environment of its own, or inline the workflow in a job with an environment", strings.ToUpper(name))
 			})
 			return
 		}

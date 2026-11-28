@@ -358,7 +358,6 @@ var testReusableWorkflowWantedMetadata *ReusableWorkflowMetadata = &ReusableWork
 	JobPermissions: map[string]*ReusableWorkflowPermissions{
 		"test": nil,
 	},
-	SecretsOutsideEnv: map[string]bool{},
 }
 
 func TestReusableWorkflowMetadataPermissions(t *testing.T) {
@@ -1053,14 +1052,20 @@ func TestSharedFindingOfManyCallersIsDeterministic(t *testing.T) {
 	}
 }
 
-func TestReusableWorkflowMetadataSecretsOutsideEnv(t *testing.T) {
-	src := `on:
+func TestLocalReusableWorkflowCacheSecretUse(t *testing.T) {
+	head := `on:
   workflow_call:
-    secrets:
-      a:
-      b:
-      c:
-jobs:
+permissions: {}
+`
+	tests := []struct {
+		what  string
+		jobs  string
+		want  *calleeSecretUse
+		known bool
+	}{
+		{
+			what: "jobs with and without an environment",
+			jobs: `jobs:
   in-env:
     runs-on: ubuntu-latest
     environment: production
@@ -1076,43 +1081,90 @@ jobs:
         env:
           B: ${{ secrets.b }}
           C: ${{ secrets.C }}
-`
-	want := map[string]bool{"b": true, "c": true}
+`,
+			want:  &calleeSecretUse{names: map[string]bool{"b": true, "c": true}},
+			known: true,
+		},
+		{
+			what: "workflow-level env",
+			jobs: `env:
+  A: ${{ secrets.a }}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - run: echo
+`,
+			want:  &calleeSecretUse{names: map[string]bool{"a": true}},
+			known: true,
+		},
+		{
+			what: "secrets inherited by a nested call",
+			jobs: `jobs:
+  call:
+    uses: ./.github/workflows/other.yaml
+    secrets: inherit
+`,
+			want:  &calleeSecretUse{all: true, names: map[string]bool{}},
+			known: true,
+		},
+		{
+			what: "computed secret access",
+			jobs: `jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo
+        env:
+          ALL: ${{ toJSON(secrets) }}
+          ONE: ${{ secrets[format('{0}', 'x')] }}
+`,
+			want:  &calleeSecretUse{all: true, names: map[string]bool{}},
+			known: true,
+		},
+		{
+			what: "a file with an error",
+			jobs: `jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      run: echo ${{ secrets.a }}
+`,
+			known: false,
+		},
+	}
 
-	proj := &Project{root: t.TempDir()}
-	c := NewLocalReusableWorkflowCache(proj, proj.root, nil)
-	d := filepath.Join(proj.root, ".github", "workflows")
-	if err := os.MkdirAll(d, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(d, "callee.yaml"), []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	m, err := c.FindMetadata("./.github/workflows/callee.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if diff := cmp.Diff(want, m.SecretsOutsideEnv); diff != "" {
-		t.Errorf("metadata read from the file (-want +got):\n%s", diff)
+	for _, tc := range tests {
+		t.Run(tc.what, func(t *testing.T) {
+			proj := &Project{root: t.TempDir()}
+			d := filepath.Join(proj.root, ".github", "workflows")
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(d, "callee.yaml"), []byte(head+tc.jobs), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			c := NewLocalReusableWorkflowCache(proj, proj.root, nil)
+			for _, spec := range []string{"./.github/workflows/callee.yaml", "$/.github/workflows/callee.yaml"} {
+				got := c.secretUse(spec)
+				if !tc.known {
+					if got != nil {
+						t.Fatalf("%s: want unknown, got %+v", spec, got)
+					}
+					continue
+				}
+				if diff := cmp.Diff(tc.want, got, cmp.AllowUnexported(calleeSecretUse{})); diff != "" {
+					t.Fatalf("%s (-want +got):\n%s", spec, diff)
+				}
+			}
+			if len(c.secretUses) != 1 {
+				t.Errorf("both spellings should share one entry: %v", c.secretUses)
+			}
+		})
 	}
 
-	w, errs := Parse([]byte(src))
-	if len(errs) > 0 {
-		t.Fatal(errs)
-	}
-	var callEvent *WorkflowCallEvent
-	for _, e := range w.On {
-		if ev, ok := e.(*WorkflowCallEvent); ok {
-			callEvent = ev
-		}
-	}
-	c2 := NewLocalReusableWorkflowCache(proj, proj.root, nil)
-	c2.WriteWorkflowCallEventFromWorkflow(filepath.Join(d, "callee.yaml"), callEvent, w)
-	m2, err := c2.FindMetadata("./.github/workflows/callee.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if diff := cmp.Diff(want, m2.SecretsOutsideEnv); diff != "" {
-		t.Errorf("metadata from the syntax tree (-want +got):\n%s", diff)
+	if u := NewLocalReusableWorkflowCache(&Project{root: t.TempDir()}, "", nil).secretUse("octo/repo/.github/workflows/w.yaml@v1"); u != nil {
+		t.Errorf("a remote workflow should be unknown: %+v", u)
 	}
 }

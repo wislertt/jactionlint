@@ -22,3 +22,33 @@ jobs:
     secrets:
       token: ${{ secrets.TOKEN }}
       other: ${{ secrets.OTHER }}
+  # Not reported: the "$/" spelling names the same local workflow
+  self-repository:
+    uses: $/workflows/env.yaml
+    secrets:
+      token: ${{ secrets.TOKEN }}
+  # Not reported: no job of the callee reads the secret
+  unused:
+    uses: ./workflows/unused.yaml
+    secrets:
+      token: ${{ secrets.TOKEN }}
+  # Reported: a workflow-level "env:" of the callee reads the secret for a job without an environment
+  workflow-env:
+    uses: ./workflows/wf-env.yaml
+    secrets:
+      token: ${{ secrets.TOKEN }}
+  # Reported: the callee passes every secret on to a workflow which reads it without an environment
+  nested-inherit:
+    uses: ./workflows/nested-inherit.yaml
+    secrets:
+      token: ${{ secrets.TOKEN }}
+  # Reported: a job of the callee without an environment reads every secret with toJSON
+  computed:
+    uses: ./workflows/computed.yaml
+    secrets:
+      token: ${{ secrets.TOKEN }}
+  # Reported: GitHub documents the environment secret taking precedence only for a secret passed under its own name
+  renamed:
+    uses: ./workflows/env.yaml
+    secrets:
+      token: ${{ secrets.DEPLOY_TOKEN }}

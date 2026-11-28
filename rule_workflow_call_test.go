@@ -154,7 +154,6 @@ func TestRuleWorkflowCallWriteEventNodeToMetadataCache(t *testing.T) {
 		Secrets: ReusableWorkflowMetadataSecrets{
 			"secret1": {"secret1", false},
 		},
-		SecretsOutsideEnv: map[string]bool{},
 	}
 
 	if diff := cmp.Diff(want, m); diff != "" {
