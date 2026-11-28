@@ -8,24 +8,41 @@ import "strings"
 // https://docs.github.com/en/actions/managing-workflow-runs-and-deployments/managing-deployments/managing-environments-for-deployment
 type RuleSecretsOutsideEnv struct {
 	RuleBase
+	cache *LocalReusableWorkflowCache // maybe nil
 }
 
-// NewRuleSecretsOutsideEnv creates a new RuleSecretsOutsideEnv instance.
-func NewRuleSecretsOutsideEnv() *RuleSecretsOutsideEnv {
+// NewRuleSecretsOutsideEnv creates a new RuleSecretsOutsideEnv instance. The cache finds the local reusable
+// workflows which a job calls. It may be nil.
+func NewRuleSecretsOutsideEnv(cache *LocalReusableWorkflowCache) *RuleSecretsOutsideEnv {
 	return &RuleSecretsOutsideEnv{
 		RuleBase: RuleBase{
 			name: "secrets-outside-env",
 			desc: "Checks that jobs which use secrets run in an environment",
 		},
+		cache: cache,
 	}
+}
+
+// calleeReadsInEnvOnly reports whether every job of the local reusable workflow which reads the secret sets
+// "environment:". Such a job reads the secret of its environment when the secret is passed by name, so the
+// secret is behind the environment.
+// https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow
+func (rule *RuleSecretsOutsideEnv) calleeReadsInEnvOnly(call *WorkflowCall, name string) bool {
+	if rule.cache == nil || call.Uses == nil {
+		return false
+	}
+	m, err := rule.cache.FindMetadata(call.Uses.Value)
+	if err != nil || m == nil || m.SecretsOutsideEnv == nil {
+		return false // The workflow-call rule reports a workflow which cannot be read
+	}
+	return !m.SecretsOutsideEnv[strings.ToLower(name)]
 }
 
 // VisitWorkflowPre is callback when visiting Workflow node before visiting its children.
 func (rule *RuleSecretsOutsideEnv) VisitWorkflowPre(n *Workflow) error {
 	if onlyWorkflowCall(n) {
-		// A reusable workflow gets its secrets from the caller. Environment secrets do not reach it
-		// unless the caller inherits all secrets, so there is nothing the workflow itself can fix.
-		// A workflow which also has another trigger runs on its own too, so it is checked.
+		// A reusable workflow gets its secrets from the caller, which reports a passed secret that no environment
+		// protects. A workflow which also has another trigger runs on its own too, so it is checked.
 		return nil
 	}
 	allow := rule.Config().ruleOptionStrings("secrets-outside-env", "allow")
@@ -48,13 +65,13 @@ func (rule *RuleSecretsOutsideEnv) VisitWorkflowPre(n *Workflow) error {
 		}
 		if j.WorkflowCall != nil {
 			// A job which calls a reusable workflow cannot set "environment:", so a secret that it passes with "secrets:" is
-			// a repository or organization secret (zizmor#1792). A job of the called workflow can have an environment of its
-			// own and use the secrets of it, which is a different secret: the one passed here is not behind an environment.
+			// a repository or organization secret (zizmor#1792), unless every job of a local called workflow which reads it
+			// sets "environment:": such a job reads the secret of its environment, which takes precedence over the passed one.
 			// Only the values under "secrets:" are passed on: another field of the job (if:, with:, name:, strategy:) that
 			// reads a secret is not described as passed, and "secrets: inherit" has no value to read.
 			passed := false
-			for _, sec := range j.WorkflowCall.Secrets {
-				if sec != nil && sec.Value == site.Str {
+			for key, sec := range j.WorkflowCall.Secrets {
+				if sec != nil && sec.Value == site.Str && !rule.calleeReadsInEnvOnly(j.WorkflowCall, key) {
 					passed = true
 				}
 			}
@@ -97,6 +114,6 @@ func init() {
 		if !env.config.RuleEnabled("secrets-outside-env") {
 			return nil
 		}
-		return []Rule{NewRuleSecretsOutsideEnv()}
+		return []Rule{NewRuleSecretsOutsideEnv(env.localReusableWorkflows)}
 	})
 }

@@ -165,6 +165,30 @@ type ReusableWorkflowMetadata struct {
 	// A value of nil means the callee did not declare any permissions for that job (it inherits
 	// from the caller's grant, so nothing to compare).
 	JobPermissions map[string]*ReusableWorkflowPermissions
+	// SecretsOutsideEnv holds the names (in lower case) of the secrets that a job of the callee without an
+	// "environment:" reads. A job that sets "environment:" reads the secret of its environment, even when the caller
+	// passes the secret by name. A value of nil means the jobs of the callee were not analyzed.
+	SecretsOutsideEnv map[string]bool
+}
+
+// calleeSecretsOutsideEnv returns the names (in lower case) of the secrets that the jobs of the workflow read
+// without an "environment:".
+func calleeSecretsOutsideEnv(w *Workflow) map[string]bool {
+	ret := map[string]bool{}
+	workflowExprs(w, func(site exprSite, o *exprOccurrence) {
+		if site.Job == nil || site.Job.Environment != nil {
+			return
+		}
+		VisitExprNode(o.Root, func(node, _ ExprNode, entering bool) {
+			if !entering {
+				return
+			}
+			if name, ok := secretNameOf(node); ok {
+				ret[strings.ToLower(name)] = true
+			}
+		})
+	})
+	return ret
 }
 
 // ReusableWorkflowPermissions represents the effective `permissions:` declared by a callee job.
@@ -288,6 +312,10 @@ func (c *LocalReusableWorkflowCache) FindMetadata(spec string) (*ReusableWorkflo
 		return nil, f.err(spec)
 	}
 
+	if w, _ := Parse(src); w != nil {
+		m.SecretsOutsideEnv = calleeSecretsOutsideEnv(w)
+	}
+
 	c.debug("New reusable workflow metadata at %s: %v", file, m)
 	c.writeCache(key, m)
 	return m, nil
@@ -379,6 +407,10 @@ func (c *LocalReusableWorkflowCache) WriteWorkflowCallEventFromWorkflow(wpath st
 			Required: r,
 			Name:     s.Name.Value,
 		}
+	}
+
+	if w != nil {
+		m.SecretsOutsideEnv = calleeSecretsOutsideEnv(w)
 	}
 
 	if w != nil && len(w.Jobs) > 0 {

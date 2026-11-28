@@ -358,6 +358,7 @@ var testReusableWorkflowWantedMetadata *ReusableWorkflowMetadata = &ReusableWork
 	JobPermissions: map[string]*ReusableWorkflowPermissions{
 		"test": nil,
 	},
+	SecretsOutsideEnv: map[string]bool{},
 }
 
 func TestReusableWorkflowMetadataPermissions(t *testing.T) {
@@ -1049,5 +1050,69 @@ func TestSharedFindingOfManyCallersIsDeterministic(t *testing.T) {
 		} else if got != first {
 			t.Fatalf("run %d differs:\n%s\nfirst:\n%s", i, got, first)
 		}
+	}
+}
+
+func TestReusableWorkflowMetadataSecretsOutsideEnv(t *testing.T) {
+	src := `on:
+  workflow_call:
+    secrets:
+      a:
+      b:
+      c:
+jobs:
+  in-env:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - run: echo
+        env:
+          A: ${{ secrets.a }}
+          B: ${{ secrets['B'] }}
+  no-env:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo
+        env:
+          B: ${{ secrets.b }}
+          C: ${{ secrets.C }}
+`
+	want := map[string]bool{"b": true, "c": true}
+
+	proj := &Project{root: t.TempDir()}
+	c := NewLocalReusableWorkflowCache(proj, proj.root, nil)
+	d := filepath.Join(proj.root, ".github", "workflows")
+	if err := os.MkdirAll(d, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d, "callee.yaml"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, err := c.FindMetadata("./.github/workflows/callee.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(want, m.SecretsOutsideEnv); diff != "" {
+		t.Errorf("metadata read from the file (-want +got):\n%s", diff)
+	}
+
+	w, errs := Parse([]byte(src))
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	var callEvent *WorkflowCallEvent
+	for _, e := range w.On {
+		if ev, ok := e.(*WorkflowCallEvent); ok {
+			callEvent = ev
+		}
+	}
+	c2 := NewLocalReusableWorkflowCache(proj, proj.root, nil)
+	c2.WriteWorkflowCallEventFromWorkflow(filepath.Join(d, "callee.yaml"), callEvent, w)
+	m2, err := c2.FindMetadata("./.github/workflows/callee.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(want, m2.SecretsOutsideEnv); diff != "" {
+		t.Errorf("metadata from the syntax tree (-want +got):\n%s", diff)
 	}
 }

@@ -6811,7 +6811,7 @@ Secrets of a repository or an organization are exposed to every job that asks fo
 
 **Fix.** Move the secret to an environment, remove it from the repository secrets, and set `environment:` at the job. jactionlint cannot see where a secret is stored, so it assumes that the secrets of a job with an `environment:` are environment secrets. There is no automatic fix. The line of a secret in a folded block scalar (`>-`) is the line where the block starts.
 
-**Secrets passed to a reusable workflow.** A job that calls a reusable workflow cannot have an `environment:`, so a secret that it passes with `secrets:` is a repository or organization secret, which no environment protects. The rule reports it with a message of its own, at the secret in the `secrets:` of the call. A job of the called workflow can have an environment of its own and use the secrets of that environment, which is a different secret: that design is not reported. `secrets: inherit` names no secret and is not reported here (see [`secrets-inherit`](#check-secrets-inherit)). Only the values under `secrets:` are read: a secret in another field of the job (`with:`, `if:`, `name:`, where the `secrets` context is not available and the expression check reports it) is not a secret that is passed on.
+**Secrets passed to a reusable workflow.** A job that calls a reusable workflow cannot have an `environment:`, so a secret that it passes with `secrets:` is a repository or organization secret, which no environment protects. The rule reports it with a message of its own, at the secret in the `secrets:` of the call. The exception is a local called workflow (`uses: ./...`) in which every job that reads the secret sets `environment:`: such a job reads the secret of its environment, which [takes precedence](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow) over a repository or organization secret of the same name, and GitHub resolves a secret that is passed by name even when it only exists in that environment. That call is not reported. A remote called workflow, or a local one that cannot be read, is reported, because jactionlint cannot see its jobs. `secrets: inherit` names no secret and is not reported here (see [`secrets-inherit`](#check-secrets-inherit)). Only the values under `secrets:` are read: a secret in another field of the job (`with:`, `if:`, `name:`, where the `secrets` context is not available and the expression check reports it) is not a secret that is passed on.
 
 ```yaml
 jobs:
@@ -6821,7 +6821,7 @@ jobs:
       token: ${{ secrets.DEPLOY_TOKEN }}
 ```
 
-**What is not reported.** `GITHUB_TOKEN`, because its permissions are set by the workflow. Workflows that run through `workflow_call` are skipped: environment secrets do not reach a reusable workflow unless the caller inherits all secrets. Secrets that are fine outside of an environment can be listed in the `allow` option (names are case-insensitive):
+**What is not reported.** `GITHUB_TOKEN`, because its permissions are set by the workflow. Workflows that run through `workflow_call` are skipped: the caller passes their secrets, and the rule reports the caller. Secrets that are fine outside of an environment can be listed in the `allow` option (names are case-insensitive):
 
 ```yaml
 rules:
